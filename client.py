@@ -1,69 +1,41 @@
+import tensorflow as tf
 import flwr as fl
-import torch
-from model import SimpleNN, generate_data, create_data_loaders, train, evaluate
-import numpy as np
+
+# Create a simple CNN model for CIFAR-10
+model = tf.keras.Sequential([
+    tf.keras.layers.Conv2D(32, (3, 3), activation='relu', input_shape=(32, 32, 3)),
+    tf.keras.layers.MaxPooling2D((2, 2)),
+    tf.keras.layers.Conv2D(64, (3, 3), activation='relu'),
+    tf.keras.layers.MaxPooling2D((2, 2)),
+    tf.keras.layers.Conv2D(64, (3, 3), activation='relu'),
+    tf.keras.layers.Flatten(),
+    tf.keras.layers.Dense(64, activation='relu'),
+    tf.keras.layers.Dense(10, activation='softmax')
+])
+
+model.compile("adam", "sparse_categorical_crossentropy", metrics=["accuracy"])
+
+# Download CIFAR-10 dataset (this will download it if not present)
+print("Downloading CIFAR-10 dataset...")
+(x_train, y_train), (x_test, y_test) = tf.keras.datasets.cifar10.load_data()
+
+# Normalize pixel values to [0, 1]
+x_train, x_test = x_train / 255.0, x_test / 255.0
+print(f"Dataset loaded: {len(x_train)} training samples, {len(x_test)} test samples")
+
 
 class FlowerClient(fl.client.NumPyClient):
-    def __init__(self, client_id, n_samples=500):
-        self.client_id = client_id
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        
-        # Generate data for this client (different random state for each client)
-        X_train, X_test, y_train, y_test = generate_data(
-            n_samples=n_samples, 
-            random_state=42 + client_id
-        )
-        
-        # Create data loaders
-        self.train_loader, self.test_loader = create_data_loaders(
-            X_train, X_test, y_train, y_test
-        )
-        
-        # Initialize model
-        self.model = SimpleNN().to(self.device)
-        
-        print(f"Client {client_id} initialized with {len(X_train)} training samples")
-    
     def get_parameters(self, config):
-        """Get model parameters as a list of NumPy arrays"""
-        return [val.cpu().numpy() for _, val in self.model.state_dict().items()]
-    
-    def set_parameters(self, parameters):
-        """Set model parameters from a list of NumPy arrays"""
-        params_dict = zip(self.model.state_dict().keys(), parameters)
-        state_dict = {k: torch.tensor(v) for k, v in params_dict}
-        self.model.load_state_dict(state_dict)
-    
+        return model.get_weights()
+
     def fit(self, parameters, config):
-        """Train the model using the provided parameters"""
-        self.set_parameters(parameters)
-        
-        # Train the model
-        loss = train(self.model, self.train_loader, epochs=5, device=self.device)
-        
-        # Return updated parameters and training info
-        return self.get_parameters(config), len(self.train_loader.dataset), {"loss": loss}
-    
+        model.set_weights(parameters)
+        model.fit(x_train, y_train, epochs=1, batch_size=32)
+        return model.get_weights(), len(x_train), {}
+
     def evaluate(self, parameters, config):
-        """Evaluate the model using the provided parameters"""
-        self.set_parameters(parameters)
-        
-        # Evaluate the model
-        loss, accuracy = evaluate(self.model, self.test_loader, device=self.device)
-        
-        # Return evaluation results
-        return loss, len(self.test_loader.dataset), {"accuracy": accuracy}
+        model.set_weights(parameters)
+        loss, accuracy = model.evaluate(x_test, y_test)
+        return loss, len(x_test), {"accuracy": accuracy}
 
-def main():
-    """Start Flower client"""
-    # Create client
-    client = FlowerClient(client_id=0)
-    
-    # Start client
-    fl.client.start_numpy_client(
-        server_address="localhost:8080",
-        client=client
-    )
-
-if __name__ == "__main__":
-    main()
+fl.client.start_numpy_client(server_address="127.0.0.1:8080", client=FlowerClient())
